@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import worker from './index';
 import publicService from './service/public-service';
 import result from './model/result';
+import { PREVIOUS_EMAIL_OBJECT_NAMES } from './init/previous-email-schema';
 
 const managedApp = new Hono();
 const PUBLIC_METHODS = {
@@ -43,8 +44,11 @@ export async function readiness(env) {
   const probes = {
     d1: async () => {
       const row = await env.db.prepare("SELECT external_key, previous_email FROM account WHERE 0").all();
+      // The previous-address guards must exist too, not just the column.
+      const guards = await env.db.prepare(`SELECT count(*) AS n FROM sqlite_master WHERE name IN (${PREVIOUS_EMAIL_OBJECT_NAMES.map(() => '?').join(',')})`)
+        .bind(...PREVIOUS_EMAIL_OBJECT_NAMES).first();
       const settings = await env.db.prepare('SELECT register FROM setting LIMIT 1').first();
-      return row.success === true && settings?.register === 1;
+      return row.success === true && guards?.n === PREVIOUS_EMAIL_OBJECT_NAMES.length && settings?.register === 1;
     },
     kv: async () => (await env.kv.get('deployment:ready')) === 'mytada-v1',
     r2: async () => (await env.r2.head('deployment/ready')) !== null,

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import { createLocalD1 } from './helpers/local-d1';
 import { dbInit } from '../src/init/init';
-import { PREVIOUS_EMAIL_COLUMN_SQL, PREVIOUS_EMAIL_CONSTRAINT_SQL, isAddressTakenError } from '../src/init/previous-email-schema';
+import { PREVIOUS_EMAIL_COLUMN_SQL, PREVIOUS_EMAIL_CONSTRAINT_SQL, PREVIOUS_EMAIL_OBJECT_NAMES, isAddressTakenError } from '../src/init/previous-email-schema';
 import managed from '../src/service/managed-mailbox-service';
 import addressService from '../src/service/mailbox-address-service';
 import accountService from '../src/service/account-service';
@@ -11,7 +11,9 @@ import { email as receiveEmail } from '../src/email/email';
 
 const KEY = 'tada:dev:7c9e6679-7425-40de-944b-e07dc1f0b5';
 const key = n => `${KEY}${String(n).padStart(2, '0')}`;
-const MIGRATION = new URL('../migrations/mytada/0001_account_previous_email.sql', import.meta.url);
+const migration = name => new URL(`../migrations/mytada/${name}`, import.meta.url);
+const sqlStatements = file => readFileSync(file, 'utf8').split('\n').filter(line => !line.startsWith('--')).join('\n')
+  .split(/;\s*\n/).map(sql => sql.trim().replace(/;$/, '')).filter(Boolean);
 let runtime, c;
 
 beforeAll(async () => {
@@ -90,23 +92,72 @@ describe('previous address after a rename', () => {
   });
 });
 
-describe('mytada migration file', () => {
-  const statements = readFileSync(MIGRATION, 'utf8').split('\n').filter(line => !line.startsWith('--')).join('\n')
-    .split(/;\s*\n/).map(sql => sql.trim().replace(/;$/, '')).filter(Boolean);
-
-  it('matches the init schema exactly', () => {
-    expect(statements).toEqual([PREVIOUS_EMAIL_COLUMN_SQL, ...PREVIOUS_EMAIL_CONSTRAINT_SQL]);
+describe('previous address guards', () => {
+  it('cannot be cleared, overwritten or deleted once set', async () => {
+    const { old } = await renamed(8, 'guarded');
+    const db = c.env.db;
+    await expect(db.prepare('UPDATE account SET previous_email = NULL WHERE external_key = ?').bind(key(8)).run()).rejects.toSatisfy(isAddressTakenError);
+    await expect(db.prepare("UPDATE account SET previous_email = 'other@mytada.ai' WHERE external_key = ?").bind(key(8)).run()).rejects.toSatisfy(isAddressTakenError);
+    await expect(db.prepare('DELETE FROM account WHERE external_key = ?').bind(key(8)).run()).rejects.toSatisfy(isAddressTakenError);
+    expect((await db.prepare('SELECT previous_email FROM account WHERE external_key = ?').bind(key(8)).first()).previous_email).toBe(old);
+    // Accounts that were never renamed can still be deleted.
+    const plain = await managed.ensureMailbox(c, { externalKey: key(9) });
+    await db.prepare('DELETE FROM account WHERE email = ?').bind(plain.address).run();
   });
 
-  it('upgrades an existing account table without touching its rows', async () => {
+  it('rejects inserting a previous address that is another account\'s live address', async () => {
+    const live = await managed.ensureMailbox(c, { externalKey: key(10) });
+    await expect(c.env.db.prepare("INSERT INTO account (email, user_id, previous_email) VALUES ('fresh@mytada.ai', 1, ?)").bind(live.address).run()).rejects.toSatisfy(isAddressTakenError);
+  });
+
+  it('redraws the default address when the random draw hits a previous address', async () => {
+    const { old } = await renamed(11, 'redraw');
+    const taken = Number(old.slice(1, 9)) - 10000000;
+    const draws = [taken, 1234];
+    const spy = vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+      if (array instanceof Uint32Array) array[0] = draws.shift() ?? 4321;
+      else for (let i = 0; i < array.length; i++) array[i] = i;
+      return array;
+    });
+    try {
+      const box = await managed.ensureMailbox(c, { externalKey: key(12) });
+      expect(box).toEqual({ address: 'u10001234@mytada.ai', created: true });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
+describe('mytada migration files', () => {
+  const column = sqlStatements(migration('0001_account_previous_email_column.sql'));
+  const guards = sqlStatements(migration('0002_account_previous_email_guards.sql'));
+
+  it('match the init schema exactly', () => {
+    expect(column).toEqual([PREVIOUS_EMAIL_COLUMN_SQL]);
+    expect(guards).toEqual(PREVIOUS_EMAIL_CONSTRAINT_SQL);
+  });
+
+  it('upgrade an existing account table without touching its rows, and the guards re-run safely', async () => {
     const local = await createLocalD1();
     try {
       await local.db.prepare('CREATE TABLE account (account_id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, user_id INTEGER NOT NULL, external_key TEXT)').run();
       await local.db.prepare("INSERT INTO account (email, user_id) VALUES ('u12345678@mytada.ai', 1)").run();
-      for (const sql of statements) await local.db.prepare(sql).run();
+      for (const sql of [...column, ...guards, ...guards]) await local.db.prepare(sql).run();
+      const names = await local.db.prepare('SELECT name FROM sqlite_master WHERE name LIKE ? OR name LIKE ? ORDER BY name').bind('idx_account_previous%', 'trg_account_%').all();
+      expect(names.results.map(row => row.name).sort()).toEqual([...PREVIOUS_EMAIL_OBJECT_NAMES].sort());
       await local.db.prepare("UPDATE account SET email = 'renamed@mytada.ai', previous_email = email WHERE account_id = 1").run();
       await expect(local.db.prepare("INSERT INTO account (email, user_id) VALUES ('U12345678@mytada.ai', 2)").run()).rejects.toSatisfy(isAddressTakenError);
       expect(await local.db.prepare('SELECT email, previous_email FROM account').first()).toEqual({ email: 'renamed@mytada.ai', previous_email: 'u12345678@mytada.ai' });
+    } finally {
+      await local.dispose();
+    }
+  });
+
+  it('inbound lookup treats a database without the column as having no aliases', async () => {
+    const local = await createLocalD1();
+    try {
+      await local.db.prepare('CREATE TABLE account (account_id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL, user_id INTEGER NOT NULL)').run();
+      expect(await accountService.selectByPreviousEmail({ env: { db: local.db } }, 'nobody@mytada.ai')).toBeNull();
     } finally {
       await local.dispose();
     }

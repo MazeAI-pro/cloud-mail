@@ -58,9 +58,9 @@ The old address is kept in `account.previous_email` as a **receive-only alias** 
 
 - Inbound mail to it is stored in the same account (`toEmail` keeps the old address), so sites registered with the old address keep reaching the user.
 - It cannot send, and `ownerEmail` must be the current address for list/send/attachment calls.
-- `checkMailboxAddress` reports it as unavailable; a unique index plus triggers (`RETIRED_MAILBOX_ADDRESS`) reject any insert or update that would assign it to another account, so neither renames, random default allocation nor admin/registration paths can reuse it.
+- `checkMailboxAddress` reports it as unavailable; a unique index plus triggers (`RETIRED_MAILBOX_ADDRESS`) reject any insert or update that would assign it to another account, so neither renames, random default allocation nor admin/registration paths can reuse it. The triggers also reject clearing or overwriting `previous_email` and hard-deleting an account that has one.
 - Each mailbox has one previous-address slot, so Cloud allows one successful rename per mailbox (`409 邮箱地址只能修改一次`); idempotent retries of the completed rename still return the current address.
 
 Tada still owns the user-facing lifetime allowance in its user settings: after Cloud succeeds, it saves changed=true and the address before synchronizing Account with CAS. A partial failure is recovered from this same external identity's authoritative Cloud address, without another rename.
 
-Schema: `v2_12DB` (also run by `/api/init` on deployments that use it) adds the nullable column, its unique index and three triggers. The isolated mytada deployment has no init route; apply `migrations/mytada/0001_account_previous_email.sql` explicitly before deploying the worker (see `docs/mytada-deployment.md`).
+Schema: `v2_12DB` (also run by `/api/init` on deployments that use it) adds the nullable column, its unique index and three triggers. The isolated mytada deployment has no init route; apply `migrations/mytada/0001_account_previous_email_column.sql` and `0002_account_previous_email_guards.sql` explicitly before deploying the worker (see `docs/mytada-deployment.md`). Inbound alias lookup treats a database without the column as having no aliases, so a worker deployed before its migration keeps the old unknown-recipient behaviour.

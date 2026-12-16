@@ -3,8 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import worker, { readiness } from '../src/mytada';
 const SECRET = 'local-test-secret-at-least-32-characters';
 const request = (path, token) => new Request(`https://mail.mytada.ai${path}`, { headers: token ? { Authorization: token } : {} });
+const GUARDS = 5;
+const dbMock = (register, guards = GUARDS) => sql => sql.includes('external_key') ? { all: async () => ({ success: true }) }
+  : sql.includes('sqlite_master') ? { bind: () => ({ first: async () => ({ n: guards }) }) } : { first: async () => ({ register }) };
 const readyEnv = () => ({ monitor_token: SECRET,
-  db: { prepare: vi.fn(sql => sql.includes('external_key') ? { all: async () => ({ success: true }) } : { first: async () => ({ register: 1 }) }) },
+  db: { prepare: vi.fn(dbMock(1)) },
   kv: { get: vi.fn(async () => 'mytada-v1') }, r2: { head: vi.fn(async () => ({ key: 'deployment/ready' })) },
 });
 
@@ -70,7 +73,12 @@ describe('mytada deployment boundary', () => {
   });
   it('fails readiness when registration is opened', async () => {
     const env = readyEnv();
-    env.db.prepare = sql => sql.includes('external_key') ? { all: async () => ({ success: true }) } : { first: async () => ({ register: 0 }) };
+    env.db.prepare = dbMock(0);
+    expect((await readiness(env)).status).toBe(503);
+  });
+  it('fails readiness when the previous-address guards are only partly migrated', async () => {
+    const env = readyEnv();
+    env.db.prepare = dbMock(1, GUARDS - 1);
     expect((await readiness(env)).status).toBe(503);
   });
 });
