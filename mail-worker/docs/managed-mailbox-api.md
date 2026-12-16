@@ -48,10 +48,19 @@ The email and attachment must belong to the exact account/user; deleted emails a
 
 From `mail-worker`, run `node node_modules/vitest/vitest.mjs run --config vitest.unit.config.js` (or `pnpm test:unit`). Tests use Wrangler's already-installed Miniflare D1 runtime and do not access deployed services. The Cloudflare worker-pool starter test remains in the separate `vitest.config.js` suite.
 
-## Address rename replacement (local implementation; no migration/deployment yet)
+## Address rename
 
-`POST /api/public/mailboxProfile` accepts `{externalKey}` and reads the existing active mailbox without creating it. `checkMailboxAddress` accepts `{externalKey,newLocalPart}` and returns `{available,address}` without writes. Prefixes are normalized to lowercase and support letters, digits, dots, underscores and hyphens, 3–36 characters; dots cannot be first, last or consecutive. No business names are reserved. This length requirement applies to new address requests, including retries; existing addresses retain their previous validation for profile reads and mail operations.
+`POST /api/public/mailboxProfile` accepts `{externalKey}` and reads the existing active mailbox without creating it. `checkMailboxAddress` accepts `{externalKey,newLocalPart}` and returns `{available,address}` without writes. Prefixes are normalized to lowercase and support letters, digits, dots, underscores and hyphens, 3–36 characters; dots cannot be first, last or consecutive. The generated default namespace `u` + eight digits (first digit non-zero) cannot be chosen. This length requirement applies to new address requests, including retries; existing addresses retain their previous validation for profile reads and mail operations.
 
-`renameMailbox` accepts `{externalKey,expectedAddress,newLocalPart}`. A D1 batch updates the existing user and account email rows with an old-address CAS, preserving IDs, custom sender names and historical messages. The generated sender name follows the prefix. Occupancy failures roll back both rows. A stale old address conflicts; the current same-owner target is returned for retries. The old address becomes unbound, without aliases or permanent reservations. No additional Cloud tables or migrations are needed.
+`renameMailbox` accepts `{externalKey,expectedAddress,newLocalPart}`. A D1 batch updates the existing user and account email rows with an old-address CAS, preserving IDs, custom sender names and historical messages. The generated sender name follows the prefix. Occupancy failures roll back both rows. A stale old address conflicts; the current same-owner target is returned for retries.
 
-Tada owns the lifetime allowance in its existing user settings: after Cloud succeeds, it saves changed=true and the address before synchronizing Account with CAS. A partial failure is recovered from this same external identity's authoritative Cloud address, without another rename. Account requires compatible custom-address reads and the 017 VARCHAR(254) migration before use. The simplified implementation has not yet been deployed or exercised with real address changes.
+The old address is kept in `account.previous_email` as a **receive-only alias** of the same mailbox and is never released:
+
+- Inbound mail to it is stored in the same account (`toEmail` keeps the old address), so sites registered with the old address keep reaching the user.
+- It cannot send, and `ownerEmail` must be the current address for list/send/attachment calls.
+- `checkMailboxAddress` reports it as unavailable; a unique index plus triggers (`RETIRED_MAILBOX_ADDRESS`) reject any insert or update that would assign it to another account, so neither renames, random default allocation nor admin/registration paths can reuse it.
+- Each mailbox has one previous-address slot, so Cloud allows one successful rename per mailbox (`409 邮箱地址只能修改一次`); idempotent retries of the completed rename still return the current address.
+
+Tada still owns the user-facing lifetime allowance in its user settings: after Cloud succeeds, it saves changed=true and the address before synchronizing Account with CAS. A partial failure is recovered from this same external identity's authoritative Cloud address, without another rename.
+
+Schema: `v2_12DB` (also run by `/api/init` on deployments that use it) adds the nullable column, its unique index and three triggers. The isolated mytada deployment has no init route; apply `migrations/mytada/0001_account_previous_email.sql` explicitly before deploying the worker (see `docs/mytada-deployment.md`).

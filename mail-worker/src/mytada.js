@@ -42,7 +42,7 @@ function isolatedEnv(env) {
 export async function readiness(env) {
   const probes = {
     d1: async () => {
-      const row = await env.db.prepare("SELECT external_key FROM account WHERE 0").all();
+      const row = await env.db.prepare("SELECT external_key, previous_email FROM account WHERE 0").all();
       const settings = await env.db.prepare('SELECT register FROM setting LIMIT 1').first();
       return row.success === true && settings?.register === 1;
     },

@@ -103,6 +103,11 @@ const accountService = {
 		return orm(c).select().from(account).where(sql`${account.email} COLLATE NOCASE = ${email}`).get();
 	},
 
+	// A renamed managed mailbox keeps receiving at its previous address (receive-only alias).
+	selectByPreviousEmail(c, email) {
+		return orm(c).select().from(account).where(sql`previous_email = ${email} COLLATE NOCASE`).get();
+	},
+
 	list(c, params, userId) {
 
 		let { accountId, size, lastSort } = params;
