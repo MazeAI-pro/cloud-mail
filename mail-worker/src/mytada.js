@@ -8,8 +8,8 @@ const managedApp = new Hono();
 const PUBLIC_METHODS = {
   ensureMailbox: 'ensureMailbox',
   mailboxProfile: 'mailboxProfile',
+  suggestMailboxAddress: 'suggestMailboxAddress',
   checkMailboxAddress: 'checkMailboxAddress',
-  renameMailbox: 'renameMailbox',
   emailList: 'emailList',
   sendEmail: 'sendEmail',
   attachment: 'attachment',
@@ -17,8 +17,18 @@ const PUBLIC_METHODS = {
 
 managedApp.onError((error, c) => {
   const status = Number.isInteger(error.code) && error.code >= 400 && error.code <= 599 ? error.code : 500;
-  return c.json({ code: status, message: 'Request failed' }, status);
+  const body = { code: status, message: 'Request failed' };
+  if (typeof error.errorCode === 'string' && error.errorCode) {
+    body.errorCode = error.errorCode;
+  }
+  return c.json(body, status);
 });
+// Retired endpoint: return 410 immediately before parsing body so empty/invalid JSON never yields 500.
+managedApp.post('/api/public/renameMailbox', c => c.json({
+  code: 410,
+  errorCode: 'address_change_disabled',
+  message: 'Request failed',
+}, 410));
 for (const [path, method] of Object.entries(PUBLIC_METHODS)) {
   managedApp.post(`/api/public/${path}`, async c => {
     const params = await c.req.json();

@@ -31,6 +31,14 @@ app.post('/public/attachment', async (c) => {
   return publicService.attachment(c, await c.req.json());
 });
 
-for (const method of ['mailboxProfile', 'checkMailboxAddress', 'renameMailbox']) {
+for (const method of ['mailboxProfile', 'suggestMailboxAddress', 'checkMailboxAddress']) {
   app.post(`/public/${method}`, async c => c.json(result.ok(await publicService[method](c, await c.req.json()))));
 }
+
+app.post('/public/renameMailbox', async c => {
+  return c.json({
+    code: 410,
+    errorCode: 'address_change_disabled',
+    message: '托管邮箱前缀在首次连接时确定，暂不支持修改',
+  }, 410);
+});

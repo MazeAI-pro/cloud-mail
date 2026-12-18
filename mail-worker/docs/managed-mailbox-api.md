@@ -12,7 +12,13 @@ Run the existing secret-protected initialization endpoint after updating the wor
 {"externalKey":"tada:dev:550e8400-e29b-41d4-a716-446655440000","displayName":"Alice"}
 ```
 
-`externalKey` is `tada:<scope>:<UUID>`; scope allows 1–48 ASCII letters, digits, underscores or hyphens. Supply the same exact key on every retry. Optional `displayName` is a single line of at most 30 characters. Unknown fields do not select an address or domain.
+`externalKey` is `tada:<scope>:<UUID>`; scope allows 1–48 ASCII letters, digits, underscores or hyphens. Supply the same exact key on every retry. Optional `displayName` is a single line of at most 30 characters. Optional `localPart` (only on `mytada.ai`) creates a brand-new mailbox with the chosen prefix directly in one transaction (3–36 chars, `a-z0-9._-`, no leading/trailing/consecutive dots; `u` + 8 digits requires `allowGeneratedLocalPart: true` for server-suggested defaults). If the `externalKey` already owns a mailbox, `ensureMailbox` never mutates or renames it and returns `{address, created: false}`. If the requested address is occupied (including another mailbox's `previous_email`), it returns `409` and rolls back both `user` and `account`.
+
+## Suggest and pre-check a prefix before creation
+
+`POST /api/public/suggestMailboxAddress` accepts `{externalKey}` without creating any rows. If the mailbox already exists, it returns `{provisioned:true, address, suggestedLocalPart:null, domain}`. Otherwise it draws an unoccupied `u` + 8-digit default prefix (`suggestedLocalPart`) and returns `{provisioned:false, address:null, suggestedLocalPart, domain}` without persisting anything.
+
+`POST /api/public/checkMailboxAddress` accepts `{externalKey, newLocalPart, allowGenerated?}` and checks syntax plus occupancy (`account.email`, `account.previous_email`, `user.email`) both before and after mailbox creation.
 
 ```json
 {"code":200,"message":"success","data":{"address":"u12345678@mazeai.pro","created":true}}
@@ -50,11 +56,11 @@ From `mail-worker`, run `node node_modules/vitest/vitest.mjs run --config vitest
 
 ## Address rename
 
-`POST /api/public/mailboxProfile` accepts `{externalKey}` and reads the existing active mailbox without creating it. `checkMailboxAddress` accepts `{externalKey,newLocalPart}` and returns `{available,address}` without writes. Prefixes are normalized to lowercase and support letters, digits, dots, underscores and hyphens, 3–36 characters; dots cannot be first, last or consecutive. The generated default namespace `u` + eight digits (first digit non-zero) cannot be chosen. This length requirement applies to new address requests, including retries; existing addresses retain their previous validation for profile reads and mail operations.
+`POST /api/public/mailboxProfile` accepts `{externalKey}` and reads the existing active mailbox without creating it. `checkMailboxAddress` accepts `{externalKey,newLocalPart,allowGenerated?}` and returns `{available,address}` without writes. Prefixes are normalized to lowercase and support letters, digits, dots, underscores and hyphens, 3–36 characters; dots cannot be first, last or consecutive. The entire `u` + eight digits namespace (`^u[0-9]{8}$`) cannot be hand-picked (server-generated defaults draw from `u10000000`–`u99999999` and require `allowGenerated`/`allowGeneratedLocalPart`). This length requirement applies to new address requests; existing addresses retain their previous validation for profile reads and mail operations.
 
-`renameMailbox` accepts `{externalKey,expectedAddress,newLocalPart}`. A D1 batch updates the existing user and account email rows with an old-address CAS, preserving IDs, custom sender names and historical messages. The generated sender name follows the prefix. Occupancy failures roll back both rows. A stale old address conflicts; the current same-owner target is returned for retries.
+`POST /api/public/renameMailbox` is retired on both entrypoints and returns HTTP `410` with `errorCode: "address_change_disabled"`. The isolated `mytada.js` error handler keeps `message: "Request failed"` while attaching stable machine `errorCode`s (`invalid_local_part`, `reserved_local_part`, `address_unavailable`, `account_disabled`, `address_change_disabled`) when present.
 
-The old address is kept in `account.previous_email` as a **receive-only alias** of the same mailbox and is never released:
+For historically renamed mailboxes, the old address remains in `account.previous_email` as a **receive-only alias** of the same mailbox and is never released:
 
 - Inbound mail to it is stored in the same account (`toEmail` keeps the old address), so sites registered with the old address keep reaching the user.
 - It cannot send, and `ownerEmail` must be the current address for list/send/attachment calls.

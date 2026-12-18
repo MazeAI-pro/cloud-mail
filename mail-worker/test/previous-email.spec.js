@@ -27,10 +27,19 @@ beforeAll(async () => {
 });
 afterAll(async () => { await runtime.dispose(); });
 
+async function seedHistoricalRename(externalKey, oldAddress, newLocalPart) {
+  const current = `${newLocalPart}@mytada.ai`;
+  const row = await managed.findByExternalKey(c, externalKey);
+  await c.env.db.batch([
+    c.env.db.prepare('UPDATE user SET email = ? WHERE user_id = ?').bind(current, row.userId),
+    c.env.db.prepare('UPDATE account SET email = ?, previous_email = ? WHERE external_key = ?').bind(current, oldAddress, externalKey),
+  ]);
+  return { old: oldAddress, current, row: await managed.findByExternalKey(c, externalKey) };
+}
+
 async function renamed(n, localPart) {
   const box = await managed.ensureMailbox(c, { externalKey: key(n) });
-  await addressService.rename(c, { externalKey: key(n), expectedAddress: box.address, newLocalPart: localPart });
-  return { old: box.address, current: `${localPart}@mytada.ai`, row: await managed.findByExternalKey(c, key(n)) };
+  return seedHistoricalRename(key(n), box.address, localPart);
 }
 
 function inbound(to, subject) {
@@ -39,20 +48,13 @@ function inbound(to, subject) {
   return { message: { to, raw, setReject: reason => rejected.push(reason), forward: async () => {} }, rejected };
 }
 
-describe('previous address after a rename', () => {
-  it('is reported as unavailable and cannot be taken by another rename', async () => {
-    // Default u-numbers are reserved by syntax, so seed a legacy custom address to exercise the alias check.
-    const box = await managed.ensureMailbox(c, { externalKey: key(1) });
-    await c.env.db.batch([
-      c.env.db.prepare('UPDATE account SET email = ? WHERE email = ?').bind('legacy-name@mytada.ai', box.address),
-      c.env.db.prepare('UPDATE user SET email = ? WHERE email = ?').bind('legacy-name@mytada.ai', box.address),
-    ]);
-    await addressService.rename(c, { externalKey: key(1), expectedAddress: 'legacy-name@mytada.ai', newLocalPart: 'new-name' });
-    const other = await managed.ensureMailbox(c, { externalKey: key(2) });
+describe('previous address after a historical rename', () => {
+  it('is reported as unavailable and cannot be taken by another user during creation', async () => {
+    const box = await managed.ensureMailbox(c, { externalKey: key(1), localPart: 'legacy-name' });
+    await seedHistoricalRename(key(1), box.address, 'new-name');
     expect((await addressService.check(c, { externalKey: key(2), newLocalPart: 'Legacy-Name' })).available).toBe(false);
-    await expect(addressService.rename(c, { externalKey: key(2), expectedAddress: other.address, newLocalPart: 'legacy-name' })).rejects.toMatchObject({ code: 409, message: '邮箱地址已被占用' });
-    expect((await managed.findByExternalKey(c, key(2))).address).toBe(other.address);
-    expect((await c.env.db.prepare('SELECT email FROM user WHERE email = ? COLLATE NOCASE').bind(other.address).first()).email).toBe(other.address);
+    await expect(managed.ensureMailbox(c, { externalKey: key(2), localPart: 'legacy-name' })).rejects.toMatchObject({ code: 409, errorCode: 'address_unavailable' });
+    expect(await managed.findByExternalKey(c, key(2))).toBeNull();
   });
 
   it('can never be reassigned by any insert or update path', async () => {
@@ -80,15 +82,6 @@ describe('previous address after a rename', () => {
     await receiveEmail(unknown.message, c.env, {});
     expect(unknown.rejected).toEqual(['Recipient not found']);
     expect((await accountService.selectByPreviousEmail(c, old.toUpperCase())).accountId).toBe(row.accountId);
-  });
-
-  it('allows only one rename so the single previous address slot is never overwritten', async () => {
-    const { old, current } = await renamed(7, 'only-once');
-    await expect(addressService.rename(c, { externalKey: key(7), expectedAddress: current, newLocalPart: 'twice' })).rejects.toMatchObject({ code: 409, message: '邮箱地址只能修改一次' });
-    // Retrying the completed rename still succeeds idempotently.
-    expect(await addressService.rename(c, { externalKey: key(7), expectedAddress: old, newLocalPart: 'only-once' })).toEqual({ address: current });
-    const row = await c.env.db.prepare('SELECT email, previous_email FROM account WHERE external_key = ?').bind(key(7)).first();
-    expect(row).toEqual({ email: current, previous_email: old });
   });
 });
 
