@@ -16,7 +16,7 @@ const ACCOUNT_SELECT = `SELECT a.email AS address, a.name AS displayName, a.exte
 
 function usableAccount(row) {
   if (!row.ownerId || row.accountStatus !== 0 || row.accountDeleted !== 0 || row.userStatus !== 0 || row.userDeleted !== 0) {
-    throw new BizError('受管邮箱不可用，请联系管理员', 409);
+    throw new BizError('受管邮箱不可用，请联系管理员', 409, 'account_disabled');
   }
   return row;
 }
@@ -88,7 +88,7 @@ const managedMailboxService = {
         } catch (error) {
           const winner = await this.findByExternalKey(c, externalKey);
           if (winner) return { address: usableAccount(winner).address, created: false };
-          if (isAddressTakenError(error)) throw new BizError('邮箱地址已被占用', 409);
+          if (isAddressTakenError(error)) throw new BizError('邮箱地址已被占用', 409, 'address_unavailable');
           throw error;
         }
       }

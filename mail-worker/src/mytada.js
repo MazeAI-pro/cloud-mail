@@ -18,7 +18,11 @@ const PUBLIC_METHODS = {
 
 managedApp.onError((error, c) => {
   const status = Number.isInteger(error.code) && error.code >= 400 && error.code <= 599 ? error.code : 500;
-  return c.json({ code: status, message: 'Request failed' }, status);
+  const body = { code: status, message: 'Request failed' };
+  if (typeof error.errorCode === 'string' && error.errorCode) {
+    body.errorCode = error.errorCode;
+  }
+  return c.json(body, status);
 });
 for (const [path, method] of Object.entries(PUBLIC_METHODS)) {
   managedApp.post(`/api/public/${path}`, async c => {
