@@ -2,6 +2,7 @@ import BizError from '../error/biz-error';
 import cryptoUtils from '../utils/crypto-utils';
 import roleService from './role-service';
 import r2Service from './r2-service';
+import { isAddressTakenError } from '../init/previous-email-schema';
 
 const MAILBOX_DOMAIN = 'mazeai.pro';
 const ADDRESS_COUNT = 90000000;
@@ -83,7 +84,8 @@ const managedMailboxService = {
           // A concurrent creator or a committed request whose response timed out wins.
           const winner = await this.findByExternalKey(c, externalKey);
           if (winner) return { address: usableAccount(winner).address, created: false };
-          if (!/UNIQUE constraint failed: (?:account|user)\.email\b/i.test(error.message)) throw error;
+          // A random draw may hit a live address or a renamed mailbox's previous address; draw again.
+          if (!isAddressTakenError(error)) throw error;
         }
       }
       throw new BizError('邮箱地址分配冲突，请重试', 503);

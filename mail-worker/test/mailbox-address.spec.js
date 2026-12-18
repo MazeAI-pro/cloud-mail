@@ -18,7 +18,7 @@ it('checks read-only without any additional migration', async () => {
   expect(await addressService.check(c, { externalKey: KEY, newLocalPart: 'helios' })).toEqual({ available: true, address: 'helios@mytada.ai' });
   expect((await addressService.profile(c, { externalKey: KEY })).address).toBe(box.address);
 });
-it('preserves mailbox IDs/history, retries same target and releases old binding', async () => {
+it('preserves mailbox IDs/history, retries same target and keeps the old address as a receive-only alias', async () => {
   const before = await managed.findByExternalKey(c, KEY);
   await c.env.db.prepare('INSERT INTO email(account_id,user_id,send_email,to_email,subject) VALUES(?,?,?,?,?)').bind(before.accountId, before.userId, before.address, 'recipient@test.com', 'History').run();
   const params = { externalKey: KEY, expectedAddress: before.address, newLocalPart: ' HeLios ' };
@@ -29,8 +29,10 @@ it('preserves mailbox IDs/history, retries same target and releases old binding'
   expect(after.userId).toBe(before.userId);
   expect((await c.env.db.prepare('SELECT email FROM user WHERE user_id = ?').bind(before.userId).first()).email).toBe(after.address);
   expect((await c.env.db.prepare('SELECT send_email FROM email WHERE account_id = ?').bind(before.accountId).first()).send_email).toBe(before.address);
+  // The old address can no longer be used to send or list mail ...
   await expect(managed.resolveOwner(c, before.address)).rejects.toMatchObject({ code: 404 });
-  expect((await addressService.check(c, { externalKey: KEY, newLocalPart: before.address.split('@')[0] })).available).toBe(true);
+  // ... but stays bound to this mailbox and is never offered to anyone else.
+  expect((await c.env.db.prepare('SELECT previous_email FROM account WHERE account_id = ?').bind(before.accountId).first()).previous_email).toBe(before.address);
 });
 it('occupancy failure rolls back both rows; later valid request succeeds', async () => {
   const key = KEY.replace(/00$/, '01');
@@ -53,9 +55,9 @@ it('requires the owner identity and old address', async () => {
   await expect(addressService.rename(c, { externalKey: KEY, expectedAddress: 'someone@mytada.ai', newLocalPart: 'other' })).rejects.toMatchObject({ code: 409 });
   await expect(addressService.profile(c, { externalKey: KEY, ownerEmail: 'someone@mytada.ai' })).rejects.toMatchObject({ code: 400 });
 });
-it('accepts supported syntax without business reservations', () => {
-  for (const name of ['abc', 'admin', 'u12345678', 'a'.repeat(36), '_a-']) expect(normalizeLocalPart(name)).toBe(name);
-  for (const name of ['', 'a', 'ni', '.a', 'a.', 'a..b', 'a'.repeat(37), 'a+b', '中文']) expect(() => normalizeLocalPart(name)).toThrow();
+it('accepts supported syntax and reserves only the generated u-number namespace', () => {
+  for (const name of ['abc', 'admin', 'u1234567', 'u123456789', 'u01234567', 'a'.repeat(36), '_a-']) expect(normalizeLocalPart(name)).toBe(name);
+  for (const name of ['', 'a', 'ni', '.a', 'a.', 'a..b', 'a'.repeat(37), 'a+b', '中文', 'u12345678', ' U98765432 ']) expect(() => normalizeLocalPart(name)).toThrow();
 });
 
 it('rejects invalid lengths for new checks and renames', async () => {

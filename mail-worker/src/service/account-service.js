@@ -5,6 +5,7 @@ import userService from './user-service';
 import emailService from './email-service';
 import orm from '../entity/orm';
 import account from '../entity/account';
+import { isMissingPreviousEmailColumn } from '../init/previous-email-schema';
 import { and, asc, eq, gt, inArray, count, sql, ne, or, lt, desc } from 'drizzle-orm';
 import {accountConst, isDel, settingConst} from '../const/entity-const';
 import settingService from './setting-service';
@@ -101,6 +102,17 @@ const accountService = {
 
 	selectByEmailIncludeDel(c, email) {
 		return orm(c).select().from(account).where(sql`${account.email} COLLATE NOCASE = ${email}`).get();
+	},
+
+	// A renamed managed mailbox keeps receiving at its previous address (receive-only alias).
+	async selectByPreviousEmail(c, email) {
+		try {
+			return await orm(c).select().from(account).where(sql`previous_email = ${email} COLLATE NOCASE`).get();
+		} catch (error) {
+			// A database not yet migrated has no aliases; keep unknown-recipient handling unchanged.
+			if (isMissingPreviousEmailColumn(error)) return null;
+			throw error;
+		}
 	},
 
 	list(c, params, userId) {

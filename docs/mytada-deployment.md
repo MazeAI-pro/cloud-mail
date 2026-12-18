@@ -102,6 +102,41 @@ mytada.ai 的域名验证已完成。后续维护只调整该域所需 DKIM/SPF/
 
 回滚仅操作 `cloud-mail-mytada` 的 Worker 版本或停止 mytada.ai 的邮件路由，不删除 D1/KV/R2 数据，不对原部署执行默认 wrangler 命令。新部署没有使用 `/init` 进行升级的后门。
 
+## 改址后保留旧地址（本地实现，尚未发布）
+
+改址后旧地址写入 `account.previous_email`，作为同一邮箱的只收不发别名，永不释放：寄往旧地址的邮件进入原邮箱；检查可用性时视为已占用；唯一索引和触发器拒绝任何把它分配给其他账号的写入（包括随机分配、管理后台和注册路径），也拒绝清空、覆盖 `previous_email` 或硬删除带旧地址的账号。每个邮箱只有一个旧地址位，Cloud 侧也只允许成功改址一次。
+
+发布顺序（每一步都按生产写操作单独确认）：
+
+1. 只读核对：`SELECT count(*) FROM account WHERE external_key IS NOT NULL AND email NOT GLOB 'u[1-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]@mytada.ai'` 统计已改址（或旧式自定义）邮箱。
+2. 执行两个只增不删的 migration（先列、后约束）：
+   ```sh
+   node node_modules/wrangler/bin/wrangler.js d1 execute cloud-mail-mytada --config wrangler-mytada.toml --remote --file migrations/mytada/0001_account_previous_email_column.sql
+   node node_modules/wrangler/bin/wrangler.js d1 execute cloud-mail-mytada --config wrangler-mytada.toml --remote --file migrations/mytada/0002_account_previous_email_guards.sql
+   ```
+   0001 只能执行一次；0002 全是 `IF NOT EXISTS`，中途失败可直接重跑。
+3. **在发布 Worker 之前**回填本次发布前已改址邮箱的旧地址，缩短旧地址仍可被占用的窗口。旧地址没有单独存档，先只读列出候选，逐条人工确认后执行 `UPDATE account SET previous_email = ? WHERE account_id = ? AND previous_email IS NULL`：
+
+   ```sql
+   SELECT a.account_id, a.email AS current_email, e.addr AS candidate_previous
+   FROM account a JOIN (
+     SELECT account_id, to_email AS addr FROM email WHERE type = 0
+     UNION SELECT account_id, send_email FROM email WHERE type = 1
+   ) e ON e.account_id = a.account_id
+   WHERE a.external_key IS NOT NULL AND a.previous_email IS NULL
+     AND e.addr <> a.email COLLATE NOCASE AND e.addr LIKE '%@mytada.ai';
+   ```
+
+   - 回填 `UPDATE` 报 `RETIRED_MAILBOX_ADDRESS`，说明该旧地址已被别的账号占用，可能已发生接管：停下并上报，不要跳过。
+   - 发布前多次改址的邮箱只能记录一个旧地址；更早的旧地址无法保护，需单独列出。
+   - 没有邮件记录的改址邮箱查不到旧地址，`previous_email` 仍为空，Cloud 侧仍会允许它再改一次（Tada 的终身一次标记仍会拦住）；其旧地址若是 `u` 加 8 位数字，用户无法自选，只剩随机分配命中的极小概率。
+4. `deploy --dry-run` 后发布 `wrangler-mytada.toml`。ready 探针会检查 `previous_email` 列和 5 个索引/触发器，缺任何一个返回 503。
+5. 发布后重跑第 3 步的候选查询，补上旧 Worker 在第 3、4 步之间完成的改址。
+
+触发器报错在 Miniflare 中显示为 `D1_ERROR: RETIRED_MAILBOX_ADDRESS: SQLITE_CONSTRAINT`；生产 D1 是否同样透出该文本未验证。发布后可用一条不存在用户的只读 `checkMailboxAddress` 和管理员视角的回填结果核对，不要用真实用户做改址探针。
+
+回滚：Worker 回到上一版本即可，新增列、索引和触发器无需删除。回滚后旧地址不再收信、可用性检查也不认旧地址，但触发器仍拦截把旧地址分给他人的写入（旧代码报 500 而不是 409）。
+
 ## 邮箱地址功能正式发布（2026-11-12）
 
 `cloud-mail-mytada` 已通过 `wrangler-mytada.toml` 发布邮箱地址接口，应用代码 `b2ead0ff16b891b71ec5cc3116b57bcca9fc7978`，Worker 版本 `d650b8a6-6c88-4c5b-9f0a-b4604342f92b`。发布前版本为 `70143b8d-f956-4e71-96d1-ecd9fb3a83c4`。本次没有数据库结构变更；沿用现有绑定、路由、定时任务和密钥。
@@ -127,4 +162,4 @@ node node_modules/wrangler/bin/wrangler.js deploy --config wrangler-mytada-profi
 node node_modules/wrangler/bin/wrangler.js secret bulk /path/to/private-preview-secrets.json --config wrangler-mytada-profile-preview.toml
 ```
 
-当前简化改址候选删除此前门禁和未执行的 0001/0002 迁移，不增加 Cloud 表。Profile/check 接口只读；rename 通过现有 account/user 两行 CAS 更新并解绑旧地址。终身一次由 Tada 已有 user_settings 标记维护；Account 兼容接口和 017 扩容是发布前置。此段记录本地候选，不表示已发布或已实际改址。
+当前简化改址候选删除此前门禁和未执行的 0001/0002 迁移，不增加 Cloud 表。Profile/check 接口只读；rename 通过现有 account/user 两行 CAS 更新并解绑旧地址（已由上文「改址后保留旧地址」取代）。终身一次由 Tada 已有 user_settings 标记维护；Account 兼容接口和 017 扩容是发布前置。此段记录本地候选，不表示已发布或已实际改址。

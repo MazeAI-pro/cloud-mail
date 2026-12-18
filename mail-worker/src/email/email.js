@@ -55,7 +55,8 @@ export async function email(message, env, ctx) {
 
 		const email = await parseRawEmail(message);
 
-		const account = await accountService.selectByEmailIncludeDel({ env: env }, message.to);
+		const account = await accountService.selectByEmailIncludeDel({ env: env }, message.to)
+			|| await accountService.selectByPreviousEmail({ env: env }, message.to);
 		const receiveStatus = resolveReceiveStatus({ account, noRecipient, shouldForwardToPeople });
 
 		if (receiveStatus.rejectReason) {

@@ -1,6 +1,7 @@
 import settingService from '../service/setting-service';
 import emailUtils from '../utils/email-utils';
 import {emailConst} from "../const/entity-const";
+import { PREVIOUS_EMAIL_COLUMN_SQL, PREVIOUS_EMAIL_CONSTRAINT_SQL } from './previous-email-schema';
 
 const dbInit = {
 	async init(c) {
@@ -30,9 +31,24 @@ const dbInit = {
 		await this.v2_9DB(c);
 		await this.v2_10DB(c);
     await this.v2_11DB(c);
+    await this.v2_12DB(c);
 		await settingService.refresh(c);
 		return c.text('success');
 	},
+
+  async v2_12DB(c) {
+    const column = await c.env.db.prepare("SELECT name FROM pragma_table_info('account') WHERE name = 'previous_email'").first();
+    if (!column) {
+      try {
+        await c.env.db.prepare(PREVIOUS_EMAIL_COLUMN_SQL).run();
+      } catch (error) {
+        // Another initializer may have added the column after the schema check.
+        const added = await c.env.db.prepare("SELECT name FROM pragma_table_info('account') WHERE name = 'previous_email'").first();
+        if (!added) throw error;
+      }
+    }
+    for (const sql of PREVIOUS_EMAIL_CONSTRAINT_SQL) await c.env.db.prepare(sql).run();
+  },
 
   async v2_11DB(c) {
     const column = await c.env.db.prepare("SELECT name FROM pragma_table_info('account') WHERE name = 'external_key'").first();
