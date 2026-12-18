@@ -12,7 +12,13 @@ Run the existing secret-protected initialization endpoint after updating the wor
 {"externalKey":"tada:dev:550e8400-e29b-41d4-a716-446655440000","displayName":"Alice"}
 ```
 
-`externalKey` is `tada:<scope>:<UUID>`; scope allows 1–48 ASCII letters, digits, underscores or hyphens. Supply the same exact key on every retry. Optional `displayName` is a single line of at most 30 characters. Unknown fields do not select an address or domain.
+`externalKey` is `tada:<scope>:<UUID>`; scope allows 1–48 ASCII letters, digits, underscores or hyphens. Supply the same exact key on every retry. Optional `displayName` is a single line of at most 30 characters. Optional `localPart` (only on `mytada.ai`) creates a brand-new mailbox with the chosen prefix directly in one transaction (3–36 chars, `a-z0-9._-`, no leading/trailing/consecutive dots; `u` + 8 digits requires `allowGeneratedLocalPart: true` for server-suggested defaults). If the `externalKey` already owns a mailbox, `ensureMailbox` never mutates or renames it and returns `{address, created: false}`. If the requested address is occupied (including another mailbox's `previous_email`), it returns `409` and rolls back both `user` and `account`.
+
+## Suggest and pre-check a prefix before creation
+
+`POST /api/public/suggestMailboxAddress` accepts `{externalKey}` without creating any rows. If the mailbox already exists, it returns `{provisioned:true, address, suggestedLocalPart:null, domain}`. Otherwise it draws an unoccupied `u` + 8-digit default prefix (`suggestedLocalPart`) and returns `{provisioned:false, address:null, suggestedLocalPart, domain}` without persisting anything.
+
+`POST /api/public/checkMailboxAddress` accepts `{externalKey, newLocalPart, allowGenerated?}` and checks syntax plus occupancy (`account.email`, `account.previous_email`, `user.email`) both before and after mailbox creation.
 
 ```json
 {"code":200,"message":"success","data":{"address":"u12345678@mazeai.pro","created":true}}

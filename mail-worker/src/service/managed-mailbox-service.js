@@ -3,9 +3,9 @@ import cryptoUtils from '../utils/crypto-utils';
 import roleService from './role-service';
 import r2Service from './r2-service';
 import { isAddressTakenError } from '../init/previous-email-schema';
+import { normalizeLocalPart, randomLocalPart } from '../utils/mailbox-local-part';
 
 const MAILBOX_DOMAIN = 'mazeai.pro';
-const ADDRESS_COUNT = 90000000;
 const MAX_CREATE_ATTEMPTS = 10;
 // Reserve two of D1's 100 SQL variables for exact mailbox ownership.
 const ATTACHMENT_QUERY_BATCH_SIZE = 98;
@@ -33,11 +33,7 @@ function positiveInteger(value, name, allowZero = false) {
 }
 
 function randomAddress(domain) {
-  // Reject the incomplete range so every eight-digit integer is equally likely.
-  const limit = Math.floor(0x100000000 / ADDRESS_COUNT) * ADDRESS_COUNT;
-  const draw = new Uint32Array(1);
-  do { crypto.getRandomValues(draw); } while (draw[0] >= limit);
-  return `u${10000000 + draw[0] % ADDRESS_COUNT}@${domain}`;
+  return `${randomLocalPart()}@${domain}`;
 }
 
 const managedMailboxService = {
@@ -47,13 +43,19 @@ const managedMailboxService = {
 
   async ensureMailbox(c, params) {
     if (!params || typeof params !== 'object' || Array.isArray(params)) throw new BizError('邮箱参数无效', 400);
-    const { externalKey, displayName } = params;
+    const { externalKey, displayName, localPart, allowGeneratedLocalPart } = params;
     if (typeof externalKey !== 'string' || externalKey !== externalKey.trim() || !EXTERNAL_KEY_PATTERN.test(externalKey)) {
       throw new BizError('externalKey 必须为 tada:<scope>:<UUID>', 400);
     }
     if (displayName !== undefined && (typeof displayName !== 'string' || displayName.length > 30 || /[\x00-\x1f\x7f]/.test(displayName))) {
       throw new BizError('displayName 必须为不超过 30 字符的单行名称', 400);
     }
+    if (allowGeneratedLocalPart !== undefined && typeof allowGeneratedLocalPart !== 'boolean') {
+      throw new BizError('allowGeneratedLocalPart 参数无效', 400);
+    }
+    const requestedLocalPart = localPart !== undefined
+      ? normalizeLocalPart(localPart, { allowGenerated: allowGeneratedLocalPart === true })
+      : null;
     try {
       const mailboxDomain = c.env.managed_mailbox_domain || MAILBOX_DOMAIN;
       let domains = c.env.domain;
@@ -63,12 +65,34 @@ const managedMailboxService = {
       }
       const existing = await this.findByExternalKey(c, externalKey);
       if (existing) return { address: usableAccount(existing).address, created: false };
+      if (requestedLocalPart !== null && mailboxDomain !== 'mytada.ai') {
+        throw new BizError('仅支持 mytada.ai 邮箱自定义前缀', 400);
+      }
       const defaultRole = await roleService.selectDefaultRole(c);
       if (!defaultRole || !roleService.hasAvailDomainPerm(defaultRole.availDomain || '', `u10000000@${mailboxDomain}`)) {
         throw new BizError('默认邮箱角色未配置或无域名权限', 503);
       }
       const passwordBytes = crypto.getRandomValues(new Uint8Array(32));
       const { salt, hash } = await cryptoUtils.hashPassword(btoa(String.fromCharCode(...passwordBytes)));
+
+      if (requestedLocalPart !== null) {
+        const address = `${requestedLocalPart}@${mailboxDomain}`;
+        try {
+          await c.env.db.batch([
+            c.env.db.prepare('INSERT INTO user (email,password,salt,type) VALUES (?,?,?,?)').bind(address, hash, salt, defaultRole.roleId),
+            c.env.db.prepare(`INSERT INTO account (email,name,user_id,external_key)
+              VALUES (?, ?, (SELECT user_id FROM user WHERE email = ? COLLATE NOCASE), ?)`)
+              .bind(address, displayName || requestedLocalPart, address, externalKey),
+          ]);
+          return { address, created: true };
+        } catch (error) {
+          const winner = await this.findByExternalKey(c, externalKey);
+          if (winner) return { address: usableAccount(winner).address, created: false };
+          if (isAddressTakenError(error)) throw new BizError('邮箱地址已被占用', 409);
+          throw error;
+        }
+      }
+
       for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt++) {
         const address = randomAddress(mailboxDomain);
         try {

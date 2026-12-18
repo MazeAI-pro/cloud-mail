@@ -29,6 +29,10 @@ const publicService = {
     return mailboxAddressService.profile(c, params);
   },
 
+  async suggestMailboxAddress(c, params) {
+    return mailboxAddressService.suggest(c, params);
+  },
+
   async checkMailboxAddress(c, params) {
     return mailboxAddressService.check(c, params);
   },

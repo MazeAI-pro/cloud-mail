@@ -8,6 +8,7 @@ const managedApp = new Hono();
 const PUBLIC_METHODS = {
   ensureMailbox: 'ensureMailbox',
   mailboxProfile: 'mailboxProfile',
+  suggestMailboxAddress: 'suggestMailboxAddress',
   checkMailboxAddress: 'checkMailboxAddress',
   renameMailbox: 'renameMailbox',
   emailList: 'emailList',

@@ -31,6 +31,6 @@ app.post('/public/attachment', async (c) => {
   return publicService.attachment(c, await c.req.json());
 });
 
-for (const method of ['mailboxProfile', 'checkMailboxAddress', 'renameMailbox']) {
+for (const method of ['mailboxProfile', 'suggestMailboxAddress', 'checkMailboxAddress', 'renameMailbox']) {
   app.post(`/public/${method}`, async c => c.json(result.ok(await publicService[method](c, await c.req.json()))));
 }
