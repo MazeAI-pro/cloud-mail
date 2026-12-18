@@ -208,6 +208,17 @@ describe('connector first-connect mailbox prefix flow', () => {
     expect(isolatedRename.status).toBe(410);
     expect(await isolatedRename.json()).toEqual({ code: 410, errorCode: 'address_change_disabled', message: 'Request failed' });
 
+    // Empty or malformed JSON body on retired renameMailbox must also return 410 (never 500).
+    for (const rawBody of ['', '{invalid-json']) {
+      const emptyRename = await mytadaWorker.fetch(new Request('https://mail.mytada.ai/api/public/renameMailbox', {
+        method: 'POST',
+        headers: { Authorization: TOKEN, 'Content-Type': 'application/json' },
+        body: rawBody,
+      }), env, {});
+      expect(emptyRename.status).toBe(410);
+      expect(await emptyRename.json()).toEqual({ code: 410, errorCode: 'address_change_disabled', message: 'Request failed' });
+    }
+
     const standardRename = await app.fetch(new Request('https://mail.mytada.ai/public/renameMailbox', {
       method: 'POST',
       headers: { Authorization: TOKEN, 'Content-Type': 'application/json' },

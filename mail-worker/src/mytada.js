@@ -10,7 +10,6 @@ const PUBLIC_METHODS = {
   mailboxProfile: 'mailboxProfile',
   suggestMailboxAddress: 'suggestMailboxAddress',
   checkMailboxAddress: 'checkMailboxAddress',
-  renameMailbox: 'renameMailbox',
   emailList: 'emailList',
   sendEmail: 'sendEmail',
   attachment: 'attachment',
@@ -24,6 +23,12 @@ managedApp.onError((error, c) => {
   }
   return c.json(body, status);
 });
+// Retired endpoint: return 410 immediately before parsing body so empty/invalid JSON never yields 500.
+managedApp.post('/api/public/renameMailbox', c => c.json({
+  code: 410,
+  errorCode: 'address_change_disabled',
+  message: 'Request failed',
+}, 410));
 for (const [path, method] of Object.entries(PUBLIC_METHODS)) {
   managedApp.post(`/api/public/${path}`, async c => {
     const params = await c.req.json();
